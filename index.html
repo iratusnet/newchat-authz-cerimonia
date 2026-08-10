@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NEWCHAT · autorização classe D</title>
+<style>
+  :root { color-scheme: light dark; --erro:#b3261e; --ok:#1b5e20; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; font:16px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;
+         max-width:640px; margin-inline:auto; }
+  h1 { font-size:1.15rem; margin:0 0 4px; }
+  .sub { opacity:.65; font-size:.85rem; margin-bottom:20px; }
+  .cartao { border:1px solid currentColor; border-radius:12px; padding:14px; margin-bottom:16px; opacity:.95; }
+  .cartao dt { font-size:.72rem; text-transform:uppercase; letter-spacing:.05em; opacity:.6; }
+  .cartao dd { margin:0 0 10px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+               font-size:.9rem; word-break:break-all; }
+  .destaque { font-size:1.05rem; font-weight:700; }
+  button { width:100%; padding:16px; font-size:1.05rem; font-weight:600; border-radius:12px;
+           border:1px solid currentColor; background:transparent; color:inherit; margin-bottom:10px; }
+  button:disabled { opacity:.4; }
+  textarea { width:100%; min-height:110px; font-family:ui-monospace,Menlo,monospace; font-size:.75rem;
+             padding:10px; border-radius:10px; border:1px solid currentColor; background:transparent;
+             color:inherit; }
+  .msg { padding:10px 12px; border-radius:10px; margin:10px 0; font-size:.9rem; }
+  .msg.erro { color:var(--erro); border:1px solid var(--erro); }
+  .msg.ok { color:var(--ok); border:1px solid var(--ok); }
+  details { margin-top:18px; font-size:.82rem; }
+  pre { white-space:pre-wrap; word-break:break-all; font-size:.72rem; opacity:.85; }
+</style>
+</head>
+<body>
+
+<h1>NEWCHAT · autorização de classe D</h1>
+<div class="sub" id="modo">carregando…</div>
+
+<div id="painel"></div>
+<div id="acao"></div>
+<div id="saida"></div>
+
+<details>
+  <summary>Diagnóstico — o que este aparelho realmente devolveu</summary>
+  <pre id="diag">—</pre>
+</details>
+
+<script>
+"use strict";
+
+const $ = id => document.getElementById(id);
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const deb64u = s => Uint8Array.from(
+  atob(s.replace(/-/g,'+').replace(/_/g,'/') + '='.repeat((4 - s.length % 4) % 4)),
+  c => c.charCodeAt(0));
+
+const diag = {};
+function anotar(k, v) { diag[k] = v; $('diag').textContent = JSON.stringify(diag, null, 2); }
+function aviso(texto, classe) {
+  $('saida').insertAdjacentHTML('afterbegin', `<div class="msg ${classe}">${texto}</div>`);
+}
+
+// A ORDEM importa: precisa ser idêntica a CAMPOS_DO_BINDING em tooling/webauthn.py.
+const CAMPOS = ['decision_id','decision_version','context_ref',
+                'snapshot_hash','payload_hash','action'];
+
+async function desafioDe(b) {
+  const bruto = CAMPOS.map(c => String(b[c])).join('|');
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(bruto));
+  return b64u(h);
+}
+
+// `flags` é o byte 32 da authenticatorData. UP e UV são bits distintos e são
+// lidos separadamente de propósito: presença não é verificação.
+function lerFlags(authData) {
+  const f = new Uint8Array(authData)[32];
+  return { byte:f, up:!!(f&0x01), uv:!!(f&0x04), be:!!(f&0x08), bs:!!(f&0x10) };
+}
+
+function copiavel(rotulo, texto) {
+  $('saida').insertAdjacentHTML('beforeend',
+    `<p style="margin:14px 0 6px"><strong>${rotulo}</strong></p>
+     <textarea readonly onclick="this.select()">${texto}</textarea>
+     <button type="button" onclick="navigator.clipboard.writeText(${JSON.stringify(texto)})
+       .then(()=>{this.textContent='copiado ✓'})">Copiar</button>`);
+}
+
+const params = new URLSearchParams(location.hash.slice(1));
+const RP_ID = location.hostname;
+
+// ------------------------------------------------------------------ registro
+async function registrar() {
+  try {
+    const cred = await navigator.credentials.create({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      rp: { id: RP_ID, name: 'NEWCHAT' },
+      user: { id: new TextEncoder().encode('principal'),
+              name: 'principal', displayName: 'Principal do NEWCHAT' },
+      pubKeyCredParams: [{ type:'public-key', alg:-7 }],   // ES256, e só
+      authenticatorSelection: {
+        userVerification: 'required',      // exigência do Principal
+        residentKey: 'preferred',
+      },
+      attestation: 'none',
+      timeout: 120000,
+    }});
+
+    const r = cred.response;
+    // Convenções de nível 2: dispensam interpretar CBOR/COSE.
+    const spki = r.getPublicKey ? r.getPublicKey() : null;
+    const alg  = r.getPublicKeyAlgorithm ? r.getPublicKeyAlgorithm() : null;
+    const auth = r.getAuthenticatorData ? r.getAuthenticatorData() : null;
+    const transports = r.getTransports ? r.getTransports() : [];
+
+    anotar('getPublicKey_disponivel', !!r.getPublicKey);
+    anotar('getPublicKeyAlgorithm_disponivel', !!r.getPublicKeyAlgorithm);
+    anotar('getAuthenticatorData_disponivel', !!r.getAuthenticatorData);
+    anotar('getTransports_disponivel', !!r.getTransports);
+    anotar('alg_retornado', alg);
+    anotar('transports', transports);
+    anotar('spki_bytes', spki ? spki.byteLength : null);
+    if (auth) anotar('flags_no_registro', lerFlags(auth));
+
+    if (!spki) { aviso('getPublicKey() indisponível neste navegador — anote isto.', 'erro'); return; }
+
+    const registro = {
+      credential_id: b64u(cred.rawId),
+      public_key_spki: b64u(spki),
+      alg: alg,
+      rp_id: RP_ID,
+      origin: location.origin,
+      transports: transports,
+      uv_no_registro: auth ? lerFlags(auth).uv : null,
+      be_no_registro: auth ? lerFlags(auth).be : null,
+      bs_no_registro: auth ? lerFlags(auth).bs : null,
+      rotulo: params.get('rotulo') || 'iphone',
+    };
+    aviso('Passkey registrada. Guarde o registro abaixo — é público.', 'ok');
+    copiavel('Registro canônico da credencial', JSON.stringify(registro, null, 2));
+  } catch (e) {
+    anotar('erro_registro', String(e));
+    aviso('Falhou: ' + e, 'erro');
+  }
+}
+
+// ------------------------------------------------------------------ assinar
+async function assinar(binding, allow) {
+  try {
+    const challenge = await desafioDe(binding);
+    anotar('desafio_calculado', challenge);
+
+    const cred = await navigator.credentials.get({ publicKey: {
+      challenge: deb64u(challenge),
+      rpId: RP_ID,
+      allowCredentials: allow,
+      userVerification: 'required',        // exigência do Principal
+      timeout: 120000,
+    }});
+
+    const r = cred.response;
+    const flags = lerFlags(r.authenticatorData);
+    anotar('flags_na_assercao', flags);
+    anotar('signCount', new DataView(r.authenticatorData).getUint32(33));
+    if (!flags.uv) aviso('ATENÇÃO: o aparelho NÃO marcou UV. O verificador vai recusar.', 'erro');
+
+    const blob = b64u(new TextEncoder().encode(JSON.stringify({
+      credential_id: b64u(cred.rawId),
+      authenticator_data: b64u(r.authenticatorData),
+      client_data_json: b64u(r.clientDataJSON),
+      signature: b64u(r.signature),
+    })));
+    aviso('Assinado. Cole o blob no campo <code>confirmacao</code> da decisão.', 'ok');
+    copiavel('Asserção', blob);
+  } catch (e) {
+    anotar('erro_assinatura', String(e));
+    aviso('Falhou: ' + e, 'erro');
+  }
+}
+
+// -------------------------------------------------------------------- início
+(function inicio() {
+  if (!window.PublicKeyCredential) {
+    $('modo').textContent = 'Este navegador não suporta WebAuthn.';
+    return;
+  }
+  anotar('origin', location.origin);
+  anotar('rp_id', RP_ID);
+  anotar('user_agent', navigator.userAgent);
+
+  const bruto = params.get('s');
+  if (!bruto) {
+    $('modo').textContent = 'Modo registro — nenhuma decisão no link.';
+    $('acao').innerHTML = '<button id="b">Registrar passkey</button>';
+    $('b').onclick = registrar;
+    return;
+  }
+
+  let b;
+  try { b = JSON.parse(new TextDecoder().decode(deb64u(bruto))); }
+  catch (e) { $('modo').textContent = 'Link inválido.'; return; }
+
+  $('modo').textContent = 'Confira que estes valores batem com o cartão no Notion.';
+  // decision_id e versão em destaque: é a defesa contra uma página que exiba
+  // uma decisão e faça assinar outra.
+  $('painel').innerHTML = `<div class="cartao"><dl>
+    <dt>decisão</dt><dd class="destaque">${b.decision_id} · v${b.decision_version}</dd>
+    <dt>ação</dt><dd class="destaque">${b.action}</dd>
+    ${b.titulo ? `<dt>título</dt><dd>${b.titulo}</dd>` : ''}
+    <dt>context_ref</dt><dd>${b.context_ref}</dd>
+    <dt>snapshot_hash</dt><dd>${b.snapshot_hash}</dd>
+    <dt>payload_hash</dt><dd>${b.payload_hash}</dd>
+  </dl></div>`;
+
+  const ids = (params.get('cred') || '').split(',').filter(Boolean);
+  const allow = ids.map(id => ({ type:'public-key', id: deb64u(id) }));
+  $('acao').innerHTML = '<button id="b">Assinar com Face ID</button>';
+  $('b').onclick = () => assinar(b, allow);
+})();
+</script>
+</body>
+</html>

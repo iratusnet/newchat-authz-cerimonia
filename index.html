@@ -77,11 +77,20 @@ function lerFlags(authData) {
 }
 
 function copiavel(rotulo, texto) {
-  $('saida').insertAdjacentHTML('beforeend',
-    `<p style="margin:14px 0 6px"><strong>${rotulo}</strong></p>
-     <textarea readonly onclick="this.select()">${texto}</textarea>
-     <button type="button" onclick="navigator.clipboard.writeText(${JSON.stringify(texto)})
-       .then(()=>{this.textContent='copiado ✓'})">Copiar</button>`);
+  // Nada de interpolar `texto` em atributo HTML: as aspas do JSON quebravam o
+  // onclick (defeito visto no primeiro registro real). O conteúdo entra via DOM
+  // e o botão lê da própria textarea.
+  const p = document.createElement('p');
+  p.style.cssText = 'margin:14px 0 6px'; p.innerHTML = `<strong></strong>`;
+  p.querySelector('strong').textContent = rotulo;
+  const ta = document.createElement('textarea');
+  ta.readOnly = true; ta.value = texto;
+  ta.onclick = () => ta.select();
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = 'Copiar';
+  b.onclick = () => navigator.clipboard.writeText(ta.value)
+    .then(() => { b.textContent = 'copiado ✓'; });
+  $('saida').append(p, ta, b);
 }
 
 const params = new URLSearchParams(location.hash.slice(1));
